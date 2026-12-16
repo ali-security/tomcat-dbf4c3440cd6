@@ -292,6 +292,21 @@ public class TestRequestGetContextPath {
     }
 
 
+    /*
+     * A long run of slashes after the context path must not make deriving the context path O(n^2).
+     */
+    @Test(timeout = 30000)
+    public void testGetContextPathEncodedLongRunOfSlashes() {
+        StringBuilder slashes = new StringBuilder();
+        for (int i = 0; i < 100000; i++) {
+            slashes.append('/');
+        }
+        doTestGetContextPathEncoded("/examples", "/examples" + slashes + "async", "/examples");
+        // The context path is only matched once the run of slashes has been passed
+        doTestGetContextPathEncoded("/a/b", "/a" + slashes + "b/c", "/a" + slashes + "b");
+    }
+
+
     private static void doTestGetContextPathEncoded(String canonicalContextPath, String requestUri, String expected,
             String encodedSolidusHandling, String encodedReverseSolidusHandling) {
         Connector connector = new Connector();
