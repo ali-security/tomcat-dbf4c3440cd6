@@ -40,6 +40,7 @@ import java.security.cert.TrustAnchor;
 import java.security.cert.X509CertSelector;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Date;
 import java.util.EnumSet;
@@ -195,6 +196,67 @@ public class TestOcspIntegration extends TomcatBaseTest {
         }
     }
 
+    /*
+     * OCSPResponse ::= SEQUENCE { responseStatus ENUMERATED, ... } with no responseBytes, as sent by a responder for
+     * any status other than successful.
+     */
+    private static byte[] ocspResponseWithStatus(int status) {
+        return new byte[] { 0x30, 0x03, 0x0A, 0x01, (byte) status };
+    }
+
+    @Test
+    public void testOcspTryLater_ServerVerifiesClientCertificateOnly() throws Exception {
+        // tryLater is soft-failable
+        testOCSPWithClientResponder(ocspResponseWithStatus(3), HttpServletResponse.SC_OK, 0,
+                () -> Assert.assertEquals(HttpServletResponse.SC_OK,
+                        testOCSP(OCSP_SERVER_CERT_GOOD_RESPONSE, true, false)));
+    }
+
+    @Test
+    public void testOcspInternalError_ServerVerifiesClientCertificateOnly() throws Exception {
+        // internalError is soft-failable
+        testOCSPWithClientResponder(ocspResponseWithStatus(2), HttpServletResponse.SC_OK, 0,
+                () -> Assert.assertEquals(HttpServletResponse.SC_OK,
+                        testOCSP(OCSP_SERVER_CERT_GOOD_RESPONSE, true, false)));
+    }
+
+    @Test(expected = SSLHandshakeException.class)
+    public void testOcspUnauthorized_ServerVerifiesClientCertificateOnly() throws Exception {
+        Assume.assumeFalse("BoringSSL does not support OCSP in a compatible way",
+                TesterSupport.isOpenSSLVariant(sslImplementationName, OpenSSLStatus.Name.BORINGSSL));
+        // unauthorized is not soft-failable
+        testOCSPWithClientResponder(ocspResponseWithStatus(6), HttpServletResponse.SC_OK, 0,
+                () -> testOCSP(OCSP_SERVER_CERT_GOOD_RESPONSE, true, false));
+    }
+
+    @Test(expected = SSLHandshakeException.class)
+    public void testOcspMalformedRequest_ServerVerifiesClientCertificateOnly() throws Exception {
+        Assume.assumeFalse("BoringSSL does not support OCSP in a compatible way",
+                TesterSupport.isOpenSSLVariant(sslImplementationName, OpenSSLStatus.Name.BORINGSSL));
+        // malformedRequest is not soft-failable
+        testOCSPWithClientResponder(ocspResponseWithStatus(1), HttpServletResponse.SC_OK, 0,
+                () -> testOCSP(OCSP_SERVER_CERT_GOOD_RESPONSE, true, false));
+    }
+
+    @Test(expected = SSLHandshakeException.class)
+    public void testOcspHttpError_ServerVerifiesClientCertificateOnly() throws Exception {
+        Assume.assumeFalse("BoringSSL does not support OCSP in a compatible way",
+                TesterSupport.isOpenSSLVariant(sslImplementationName, OpenSSLStatus.Name.BORINGSSL));
+        testOCSPWithClientResponder(Files.readAllBytes(new File(getPath(OCSP_CLIENT_CERT_GOOD_RESPONSE)).toPath()),
+                HttpServletResponse.SC_INTERNAL_SERVER_ERROR, 0,
+                () -> testOCSP(OCSP_SERVER_CERT_GOOD_RESPONSE, true, false));
+    }
+
+    @Test(expected = SSLHandshakeException.class)
+    public void testOcspResponseTooLarge_ServerVerifiesClientCertificateOnly() throws Exception {
+        Assume.assumeFalse("BoringSSL does not support OCSP in a compatible way",
+                TesterSupport.isOpenSSLVariant(sslImplementationName, OpenSSLStatus.Name.BORINGSSL));
+        // A good response followed by enough padding to exceed the maximum permitted response size
+        testOCSPWithClientResponder(Files.readAllBytes(new File(getPath(OCSP_CLIENT_CERT_GOOD_RESPONSE)).toPath()),
+                HttpServletResponse.SC_OK, 200 * 1024,
+                () -> testOCSP(OCSP_SERVER_CERT_GOOD_RESPONSE, true, false));
+    }
+
     @FunctionalInterface
     private interface TestOCSPAction {
         void execute() throws Exception;
@@ -202,11 +264,17 @@ public class TestOcspIntegration extends TomcatBaseTest {
 
     private void testOCSPWithClientResponder(String clientResponsePath, TestOCSPAction testOCSPAction)
             throws Exception {
+        testOCSPWithClientResponder(Files.readAllBytes(new File(getPath(clientResponsePath)).toPath()),
+                HttpServletResponse.SC_OK, 0, testOCSPAction);
+    }
+
+    private void testOCSPWithClientResponder(byte[] clientResponse, int httpStatus, int padding,
+            TestOCSPAction testOCSPAction) throws Exception {
         final int ocspResponderPortForClient = 8889;
         Assume.assumeTrue("Port " + ocspResponderPortForClient + " is not available.",
                 isPortAvailable(ocspResponderPortForClient));
-        try (FakeOcspResponder fakeOcspResponder = new FakeOcspResponder(
-                Files.readAllBytes(new File(getPath(clientResponsePath)).toPath()), ocspResponderPortForClient)) {
+        try (FakeOcspResponder fakeOcspResponder = new FakeOcspResponder(clientResponse,
+                ocspResponderPortForClient, httpStatus, padding)) {
             fakeOcspResponder.start();
             testOCSPAction.execute();
         }
@@ -362,6 +430,7 @@ public class TestOcspIntegration extends TomcatBaseTest {
 
     private static class FakeOcspResponder implements Closeable {
         private final byte[] ocspResponse;
+        private final int httpStatus;
         private HttpServer server;
         private int port;
         private boolean strictPath = false;
@@ -374,8 +443,17 @@ public class TestOcspIntegration extends TomcatBaseTest {
         }
 
         FakeOcspResponder(byte[] ocspResponse, int port) {
-            this.ocspResponse = ocspResponse;
+            this(ocspResponse, port, HttpServletResponse.SC_OK, 0);
+        }
+
+        FakeOcspResponder(byte[] ocspResponse, int port, int httpStatus, int padding) {
+            if (padding > 0) {
+                this.ocspResponse = Arrays.copyOf(ocspResponse, ocspResponse.length + padding);
+            } else {
+                this.ocspResponse = ocspResponse;
+            }
             this.port = port;
+            this.httpStatus = httpStatus;
         }
 
         void start() throws IOException {
@@ -392,7 +470,7 @@ public class TestOcspIntegration extends TomcatBaseTest {
                 byte[] body = ocspResponse;
                 Headers headers = httpExchange.getResponseHeaders();
                 headers.add("Content-Type", "application/ocsp-response");
-                httpExchange.sendResponseHeaders(HttpServletResponse.SC_OK, body.length);
+                httpExchange.sendResponseHeaders(httpStatus, body.length);
                 try (OutputStream os = httpExchange.getResponseBody()) {
                     os.write(body);
                 }
