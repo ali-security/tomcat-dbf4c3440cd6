@@ -21,7 +21,9 @@ import java.io.FileOutputStream;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.io.StringReader;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -1718,6 +1720,56 @@ public class TestWebdavServlet extends TomcatBaseTest {
         public boolean isResponseBodyOK() {
             return true;
         }
+    }
+
+
+    /*
+     * COPY and MOVE must not copy the special directories (WEB-INF, META-INF) to a location from where they could be
+     * read when allowSpecialPaths is not enabled. A COPY of the web application root recurses through every child via
+     * copyResource(), so the child copy is exercised directly.
+     */
+    @Test
+    public void testCopySpecialPathNotCopied() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        File tempWebapp = new File(getTemporaryDirectory(), "webdav-special-copy");
+        File webInf = new File(tempWebapp, "WEB-INF");
+        Assert.assertTrue(webInf.mkdirs());
+        try (FileWriter fw = new FileWriter(new File(webInf, "secret.txt"))) {
+            fw.write("secret");
+        }
+        File metaInf = new File(tempWebapp, "META-INF");
+        Assert.assertTrue(metaInf.mkdirs());
+        try (FileWriter fw = new FileWriter(new File(metaInf, "secret.txt"))) {
+            fw.write("secret");
+        }
+
+        Context ctxt = tomcat.addContext("", tempWebapp.getAbsolutePath());
+        WebdavServlet servlet = new WebdavServlet();
+        Wrapper webdavServlet = Tomcat.addServlet(ctxt, "webdav", servlet);
+        webdavServlet.addInitParameter("readonly", "false");
+        webdavServlet.setLoadOnStartup(1);
+        ctxt.addServletMappingDecoded("/*", "webdav");
+        tomcat.start();
+
+        Method copyResource = WebdavServlet.class.getDeclaredMethod("copyResource", Map.class, String.class,
+                String.class, boolean.class);
+        copyResource.setAccessible(true);
+
+        Map<String,Integer> errorList = new HashMap<>();
+        Assert.assertEquals(Boolean.TRUE,
+                copyResource.invoke(servlet, errorList, "/WEB-INF", "/leaked-web-inf", Boolean.TRUE));
+        Assert.assertEquals(Boolean.TRUE,
+                copyResource.invoke(servlet, errorList, "/META-INF", "/leaked-meta-inf", Boolean.TRUE));
+        Assert.assertTrue(errorList.isEmpty());
+
+        Assert.assertFalse(new File(tempWebapp, "leaked-web-inf").exists());
+        Assert.assertFalse(new File(tempWebapp, "leaked-meta-inf").exists());
+
+        // The resources must not be readable from the copy location either
+        ByteChunk bc = new ByteChunk();
+        int rc = getUrl("http://localhost:" + getPort() + "/leaked-web-inf/secret.txt", bc, null);
+        Assert.assertEquals(HttpServletResponse.SC_NOT_FOUND, rc);
     }
 
 }
