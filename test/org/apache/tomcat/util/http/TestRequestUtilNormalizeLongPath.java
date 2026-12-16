@@ -78,6 +78,6 @@ public class TestRequestUtilNormalizeLongPath {
     public void testMixed() {
         Assert.assertEquals("/a/c/", RequestUtil.normalize("/a//./b/../c//"));
         Assert.assertEquals("/", RequestUtil.normalize("/a/b/../../"));
-        Assert.assertEquals("/a", RequestUtil.normalize("/a/./"));
+        Assert.assertEquals("/a/", RequestUtil.normalize("/a/./"));
     }
 }
