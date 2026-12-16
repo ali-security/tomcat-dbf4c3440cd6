@@ -76,6 +76,8 @@ import org.apache.tomcat.util.net.Constants;
 import org.apache.tomcat.util.net.SSLHostConfig;
 import org.apache.tomcat.util.net.SSLHostConfigCertificate;
 import org.apache.tomcat.util.net.TesterSupport;
+import org.apache.tomcat.util.net.openssl.OpenSSLConf;
+import org.apache.tomcat.util.net.openssl.OpenSSLConfCmd;
 import org.apache.tomcat.util.net.openssl.OpenSSLStatus;
 
 import com.sun.net.httpserver.Headers;
@@ -257,6 +259,32 @@ public class TestOcspIntegration extends TomcatBaseTest {
                 () -> testOCSP(OCSP_SERVER_CERT_GOOD_RESPONSE, true, false));
     }
 
+    @Test(expected = SSLHandshakeException.class)
+    public void testOcspTamperedResponse_ServerVerifiesClientCertificateOnly() throws Exception {
+        Assume.assumeFalse("BoringSSL does not support OCSP in a compatible way",
+                TesterSupport.isOpenSSLVariant(sslImplementationName, OpenSSLStatus.Name.BORINGSSL));
+        // A good response whose signed data has been modified must not be trusted
+        byte[] response = Files.readAllBytes(new File(getPath(OCSP_CLIENT_CERT_GOOD_RESPONSE)).toPath());
+        testOCSPWithClientResponder(tamperProducedAt(response), HttpServletResponse.SC_OK, 0,
+                () -> testOCSP(OCSP_SERVER_CERT_GOOD_RESPONSE, true, false));
+    }
+
+    /*
+     * Modify the seconds of the producedAt GeneralizedTime (the first GeneralizedTime in the signed ResponseData) so
+     * that the response still parses but its signature no longer matches.
+     */
+    private static byte[] tamperProducedAt(byte[] response) {
+        byte[] result = Arrays.copyOf(response, response.length);
+        for (int i = 0; i + 16 < result.length; i++) {
+            if (result[i] == 0x18 && result[i + 1] == 0x0F && result[i + 16] == 'Z') {
+                int secondsUnits = i + 15;
+                result[secondsUnits] = (byte) (result[secondsUnits] == '0' ? '1' : '0');
+                return result;
+            }
+        }
+        throw new IllegalStateException("No producedAt found in OCSP response");
+    }
+
     @FunctionalInterface
     private interface TestOCSPAction {
         void execute() throws Exception;
@@ -358,6 +386,14 @@ public class TestOcspIntegration extends TomcatBaseTest {
             sslHostConfig.setCertificateVerification("optionalNoCA");
         }
         sslHostConfig.setCaCertificateFile(certificateChainFile.getAbsolutePath());
+        // Need to use OpenSSLConf settings
+        OpenSSLConf conf = new OpenSSLConf();
+        sslHostConfig.setOpenSslConf(conf);
+        // Verification
+        OpenSSLConfCmd cmd = new OpenSSLConfCmd();
+        cmd.setName("OCSP_VERIFY_FLAGS");
+        cmd.setValue("16");
+        conf.addCmd(cmd);
         connector.addSslHostConfig(sslHostConfig);
     }
 
