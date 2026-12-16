@@ -192,15 +192,6 @@ class StreamProcessor extends AbstractProcessor implements NonPipeliningProcesso
     }
 
 
-    /*
-     * Exposed so the associated Stream can notify this processor of a stream error raised by the connection thread.
-     */
-    @Override
-    protected void processSocketEvent(SocketEvent event, boolean dispatch) {
-        super.processSocketEvent(event, dispatch);
-    }
-
-
     @Override
     protected final void prepareResponse() throws IOException {
         response.setCommitted(true);

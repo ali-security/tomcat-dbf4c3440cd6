@@ -315,10 +315,10 @@ public class TestStreamProcessorAsyncStreamError extends Http2TestBase {
         Context ctxt = getProgrammaticRootContext();
         // Target of the HTTP/2 upgrade request
         Tomcat.addServlet(ctxt, "simple", new SimpleServlet());
-        ctxt.addServletMapping("/simple", "simple");
+        ctxt.addServletMappingDecoded("/simple", "simple");
         Wrapper w = Tomcat.addServlet(ctxt, "async", new AsyncServlet(asyncContext, asyncTimeout, asyncCompleted, asyncError));
         w.setAsyncSupported(true);
-        ctxt.addServletMapping("/async", "async");
+        ctxt.addServletMappingDecoded("/async", "async");
         Tomcat.addServlet(ctxt, "block", new HttpServlet() {
             private static final long serialVersionUID = 1L;
 
@@ -333,7 +333,7 @@ public class TestStreamProcessorAsyncStreamError extends Http2TestBase {
                 }
             }
         });
-        ctxt.addServletMapping("/block", "block");
+        ctxt.addServletMappingDecoded("/block", "block");
         Wrapper delayed = Tomcat.addServlet(ctxt, "delayed", new HttpServlet() {
             private static final long serialVersionUID = 1L;
 
@@ -351,7 +351,7 @@ public class TestStreamProcessorAsyncStreamError extends Http2TestBase {
             }
         });
         delayed.setAsyncSupported(true);
-        ctxt.addServletMapping("/delayed", "delayed");
+        ctxt.addServletMappingDecoded("/delayed", "delayed");
         Tomcat.addServlet(ctxt, "delayedSync", new HttpServlet() {
             private static final long serialVersionUID = 1L;
 
@@ -367,7 +367,7 @@ public class TestStreamProcessorAsyncStreamError extends Http2TestBase {
                 }
             }
         });
-        ctxt.addServletMapping("/delayed-sync", "delayedSync");
+        ctxt.addServletMappingDecoded("/delayed-sync", "delayedSync");
         tomcat.start();
 
         openClientConnection();
